@@ -14,6 +14,8 @@ Raspberry Pi Zero.
 | `setup-pi-torrent.sh` | Sets up a fresh Pi: packages, WireGuard, Transmission, VPN protections and the commands |
 | `torrent-tools/` | The `torrent-manager` and `remote-copy` commands (Python) |
 | `torrent-tools/install.sh` | Installs or updates those commands on the Pi |
+| `torrent-tools/uninstall.sh` | Removes only those commands |
+| `uninstall-pi-torrent.sh` | Undoes the whole setup, including the VPN protections |
 
 ## Setting up a new Pi
 
@@ -217,6 +219,48 @@ From the repository folder on your computer:
 rsync -a --exclude .venv --exclude config.ini torrent-tools/ user@pi:torrent-tools/
 ssh user@pi '~/torrent-tools/install.sh'
 ```
+
+## Uninstalling
+
+### Only the commands
+
+The counterpart of `install.sh`:
+
+```bash
+~/torrent-tools/uninstall.sh [--purge] [--aliases]
+```
+
+It removes the virtual environment and takes `torrent-manager` and
+`remote-copy` off your `PATH`. `config.ini` and logs are kept unless you pass
+`--purge`. The `vpn-*` and `torrent-on`/`torrent-off` aliases are kept unless
+you pass `--aliases`. It refuses to run while a background job is running.
+
+Transmission, its torrents, the VPN and its protections and the rclone login
+are not touched. The folder stays, so `install.sh` puts everything back.
+
+### The whole setup
+
+Copy `uninstall-pi-torrent.sh` to the Pi and run it as your normal user:
+
+```bash
+./uninstall-pi-torrent.sh [-y] [--remove-vpn-config]
+```
+
+It stops background jobs, stops and **masks** Transmission, and only then
+removes the VPN guard service, the VPN requirement, the firewall kill switch,
+`~/torrent-tools` (including `config.ini` and logs) and the shell aliases. `-y`
+skips the question. `--remove-vpn-config` also turns the VPN off and deletes
+`/etc/wireguard/wg0.conf` and its backup.
+
+Downloads, Transmission's settings, the rclone login, installed packages and
+backup files are kept; the script prints where they are.
+
+Transmission stays masked so that it can't torrent unprotected. Running the
+setup script again restores everything. `sudo systemctl unmask
+transmission-daemon` makes it usable **without** the VPN protections.
+
+> `uninstall-pi-torrent.sh` has been tested only against stand-in system
+> commands, not on a real Pi.
 
 ## Development
 
