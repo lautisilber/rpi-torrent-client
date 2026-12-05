@@ -3,10 +3,9 @@
 # uninstall.sh - undo install.sh: remove torrent-manager and remote-copy.
 #
 # Usage (as your normal user):
-#   ./uninstall.sh [--purge] [--aliases]
+#   ./uninstall.sh [--purge]
 #
 #   --purge    also delete config.ini and the logs
-#   --aliases  also remove the vpn-* and torrent-on/off aliases
 #
 # Transmission, its torrents and downloads, the VPN and its protections and the
 # rclone login are not touched. This folder is left in place; install.sh puts
@@ -16,13 +15,11 @@ set -euo pipefail
 
 die() { echo "!! $*" >&2; exit 1; }
 
-usage="usage: $0 [--purge] [--aliases]"
+usage="usage: $0 [--purge]"
 purge=0
-aliases=0
 for argument in "$@"; do
     case $argument in
         --purge) purge=1 ;;
-        --aliases) aliases=1 ;;
         -h|--help) echo "$usage"; exit 0 ;;
         *) die "$usage" ;;
     esac
@@ -42,26 +39,17 @@ if [ -x "$DIR/.venv/bin/python" ]; then
 fi
 
 echo "==> Shell"
-toolkit="$HOME/.torrent_toolkit.sh"
-if [ ! -f "$toolkit" ]; then
-    echo "No $toolkit to change"
-elif [ "$(head -n 1 "$toolkit")" != "$(head -n 1 "$DIR/shell.sh")" ] ||
-     { grep -q 'export PATH=' "$toolkit" && ! grep -qF "$DIR/bin:" "$toolkit"; }; then
-    echo "Left $toolkit alone: it wasn't installed from this folder"
-elif [ "$aliases" = 1 ]; then
-    rm -f "$toolkit"
-    line='[ -f ~/.torrent_toolkit.sh ] && . ~/.torrent_toolkit.sh'
+shell_file="$HOME/.torrent_tools.sh"
+if [ -f "$shell_file" ] && ! grep -qF "$DIR/bin:" "$shell_file"; then
+    echo "Left $shell_file alone: it belongs to an installation in another folder"
+else
+    rm -f "$shell_file"
+    line='[ -f ~/.torrent_tools.sh ] && . ~/.torrent_tools.sh'
     if grep -qxF "$line" "$HOME/.bashrc" 2>/dev/null; then
         cp -p "$HOME/.bashrc" "$HOME/.bashrc.bak-$(date +%Y%m%d-%H%M%S)"
         rest=$(grep -vxF "$line" "$HOME/.bashrc" || true)
         printf '%s\n' "$rest" > "$HOME/.bashrc"
     fi
-    echo "Removed the commands and aliases"
-else
-    # drop only the PATH block; the vpn-* and torrent-on/off aliases stay
-    rest=$(sed '/^# torrent-manager and remote-copy$/,/^esac$/d' "$toolkit")
-    printf '%s\n' "$rest" > "$toolkit"
-    echo "Removed the commands from PATH (the aliases stay; --aliases removes them)"
 fi
 
 echo "==> Virtual environment and generated files"

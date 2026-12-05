@@ -105,7 +105,7 @@ def describe():
     return "\n".join(lines)
 
 
-def stop(job, timeout=40.0):
+def stop(job, timeout=240.0):  # it may be switching the VPN back
     """Interrupt a job and its rclone. Torrents are left in Transmission."""
     if os.sep in job:
         raise UserError(f"no such job: {job}")

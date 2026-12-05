@@ -1,9 +1,11 @@
 """Everything that talks to Transmission, and how its answers are read."""
 
 import re
+import time
 from pathlib import Path
 
-from transmission_rpc import Client, TransmissionConnectError, TransmissionError
+from transmission_rpc import (Client, TransmissionConnectError, TransmissionError,
+                              TransmissionTimeoutError)
 
 from . import UserError
 
@@ -62,6 +64,31 @@ class Transmission:
 
     def ping(self):
         self._call("get_session")
+
+    def is_alive(self):
+        """False only if nothing is there. A slow or unhappy daemon counts."""
+        try:
+            self.ping()
+        except TransmissionTimeoutError:
+            return True
+        except TransmissionConnectError:
+            return False
+        except TransmissionError:
+            return True
+        return True
+
+    def wait_until_answering(self, seconds, while_waiting=lambda: None):
+        """Retry for a while. while_waiting runs after each failed attempt."""
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                self.ping()
+                return True
+            except TransmissionConnectError:
+                if time.monotonic() > deadline:
+                    return False
+            while_waiting()
+            time.sleep(min(3, seconds / 10))
 
     def add(self, text):
         """Add an item (or pick up one already there), start it, return its hash."""

@@ -3,7 +3,7 @@
 import configparser
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from . import UserError
@@ -19,9 +19,20 @@ _REMOTE = re.compile(r"^(:?[^/:]+:)")
 
 
 @dataclass
+class VpnCommands:
+    """What --switch-vpn runs. Each can be replaced in the [vpn] section."""
+    check: str = "ip link show wg0"  # succeeds while the VPN is up
+    up: str = "sudo -n wg-quick up wg0"
+    down: str = "sudo -n wg-quick down wg0"
+    start_transmission: str = "sudo -n systemctl start transmission-daemon"
+    stop_transmission: str = "sudo -n systemctl stop transmission-daemon"
+
+
+@dataclass
 class Config:
     destination: str = ""
     poll_seconds: float = 15.0
+    vpn: VpnCommands = field(default_factory=VpnCommands)
 
 
 def load(path=CONFIG_PATH):
@@ -31,6 +42,10 @@ def load(path=CONFIG_PATH):
         config = Config(
             destination=parser.get("upload", "destination", fallback="").strip(),
             poll_seconds=parser.getfloat("upload", "poll_seconds", fallback=15.0),
+            vpn=VpnCommands(**{
+                f.name: parser.get("vpn", f.name, fallback=f.default).strip()
+                for f in fields(VpnCommands)
+            }),
         )
     except (configparser.Error, ValueError) as error:
         raise UserError(f"can't read {path}: {error}") from error

@@ -11,7 +11,7 @@ Raspberry Pi Zero.
 
 | Path | What it is |
 |---|---|
-| `setup-pi-torrent.sh` | Sets up a fresh Pi: packages, WireGuard, Transmission, VPN protections and the commands |
+| `setup-pi-torrent.sh` | Sets up a fresh Pi: packages, WireGuard, Transmission, VPN protections, aliases and the commands |
 | `torrent-tools/` | The `torrent-manager` and `remote-copy` commands (Python) |
 | `torrent-tools/install.sh` | Installs or updates those commands on the Pi |
 | `torrent-tools/uninstall.sh` | Removes only those commands |
@@ -43,6 +43,9 @@ The script can be run again safely. It leaves the VPN off.
 
 ### VPN and service
 
+These aliases are installed by the setup script, as `~/.vpn_aliases.sh`.
+`torrent-tools` doesn't include them.
+
 | Command | Does |
 |---|---|
 | `vpn-on` | Connect the VPN. Transmission starts with it |
@@ -54,7 +57,8 @@ The VPN is off after a reboot until you run `vpn-on`.
 
 ### `torrent-manager`
 
-The commands only talk to Transmission: **they don't check for a VPN**. Keeping
+Unless you pass [`--switch-vpn`](#switching-the-vpn-off-for-uploads), the
+commands only talk to Transmission: **they don't check for a VPN**. Keeping
 torrent traffic inside the VPN is done entirely at the system level (see
 [How torrenting is kept inside the VPN](#how-torrenting-is-kept-inside-the-vpn)).
 Without those protections, torrents use your normal connection. The commands
@@ -68,8 +72,8 @@ setup script configures.
 | `torrent-manager info <id\|hash>` | Show details of one torrent |
 | `torrent-manager delete [-y] <id\|hash>...` | Delete torrents **and their files**. `-y` skips the question |
 | `torrent-manager wait <id\|hash>` | Wait for a download, then print its path |
-| `torrent-manager fetch [-b] [--to DEST] <item> [folder]` | Download, upload, verify, delete |
-| `torrent-manager magnet-queue [-j N] [-b] [--to DEST] <list> [folder]` | `fetch` every entry in a list file |
+| `torrent-manager fetch [-b] [--switch-vpn] [--to DEST] <item> [folder]` | Download, upload, verify, delete |
+| `torrent-manager magnet-queue [-j N] [-b] [--switch-vpn] [--to DEST] <list> [folder]` | `fetch` every entry in a list file |
 | `torrent-manager jobs` | List background jobs |
 | `torrent-manager jobs stop <job>` | Stop a background job |
 
@@ -95,6 +99,36 @@ torrent-manager magnet-queue -j 2 -b list.txt Movies
   `vpn-on`.
 - `Ctrl-C` stops the command. Torrents stay in Transmission.
 - There is no time limit: a torrent with no peers waits indefinitely.
+
+### Switching the VPN off for uploads
+
+With `--switch-vpn`, `fetch` and `magnet-queue` have the VPN on while torrents
+download and off while results upload:
+
+```bash
+torrent-manager magnet-queue --switch-vpn -b list.txt Movies
+```
+
+For each upload they stop Transmission, turn the VPN off, upload and verify,
+turn the VPN on, start Transmission and delete what was uploaded.
+
+- Transmission is stopped before the VPN goes down; if it still answers, the VPN
+  stays up and the run fails. It is only started once the VPN is up.
+- Downloads and uploads take turns. As soon as one torrent finishes, **all of
+  Transmission pauses** until the upload is done, including other downloads
+  (`-j`) and torrents you added yourself.
+- If the VPN can't be brought back after an upload, the run keeps trying.
+- When the run ends, fails or is stopped, the VPN and Transmission are put back
+  as they were when it started. Nothing is put back after a power cut; with the
+  setup script's configuration the VPN is then off.
+- Uploads use your normal connection and public IP address.
+- Only one run can switch the VPN at a time. Don't use `vpn-on`, `vpn-off` or
+  `torrent-on` while it does. Without the VPN guard, starting Transmission
+  during an upload would torrent outside the VPN.
+- Use `-b`: if changing the network drops your SSH session, a foreground run
+  dies with it.
+- `sudo` must not ask for a password. The commands that are run can be changed
+  in the `[vpn]` section of `config.ini`.
 
 ### List files
 
@@ -234,16 +268,15 @@ ssh user@pi '~/torrent-tools/install.sh'
 The counterpart of `install.sh`:
 
 ```bash
-~/torrent-tools/uninstall.sh [--purge] [--aliases]
+~/torrent-tools/uninstall.sh [--purge]
 ```
 
 It removes the virtual environment and takes `torrent-manager` and
 `remote-copy` off your `PATH`. `config.ini` and logs are kept unless you pass
-`--purge`. The `vpn-*` and `torrent-on`/`torrent-off` aliases are kept unless
-you pass `--aliases`. It refuses to run while a background job is running.
+`--purge`. It refuses to run while a background job is running.
 
-Transmission, its torrents, the VPN and its protections and the rclone login
-are not touched. The folder stays, so `install.sh` puts everything back.
+Transmission, its torrents, the VPN, its protections and aliases, and the
+rclone login are not touched. The folder stays, so `install.sh` puts everything back.
 
 ### The whole setup
 
@@ -255,7 +288,7 @@ Copy `uninstall-pi-torrent.sh` to the Pi and run it as your normal user:
 
 It stops background jobs, stops and **masks** Transmission, and only then
 removes the VPN guard service, the VPN requirement, the firewall kill switch,
-`~/torrent-tools` (including `config.ini` and logs) and the shell aliases. `-y`
+`~/torrent-tools` (including `config.ini` and logs) and the VPN aliases. `-y`
 skips the question. `--remove-vpn-config` also turns the VPN off and deletes
 `/etc/wireguard/wg0.conf` and its backup.
 
@@ -273,8 +306,9 @@ transmission-daemon` makes it usable **without** the VPN protections.
 
 - `install.sh` creates `torrent-tools/.venv` from `/usr/bin/python3`, installs
   `requirements.txt` into it (nothing system-wide), points the shebangs in
-  `bin/` at it, and installs `shell.sh` as `~/.torrent_toolkit.sh`. Run it again
-  after moving the folder or upgrading Python.
+  `bin/` at it, and installs `shell.sh`, which adds the commands to your `PATH`,
+  as `~/.torrent_tools.sh`. Run it again after moving the folder or upgrading
+  Python.
 - Don't run `install.sh` inside a Git clone: rewriting the shebangs modifies
   tracked files. Copy `torrent-tools` elsewhere first.
 - The only direct dependency is
@@ -288,6 +322,7 @@ transmission-daemon` makes it usable **without** the VPN protections.
 | `rclone.py` | Copying, verifying and reachability |
 | `pipeline.py` | The single add, wait, upload and delete engine |
 | `jobs.py` | Background jobs |
+| `vpn.py` | Switching the VPN for `--switch-vpn` |
 
 `wait`, `fetch` and `magnet-queue` all run through `pipeline.py`; change the
 download behaviour there.

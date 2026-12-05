@@ -5,6 +5,8 @@
 through these states:
 
     downloading -> ready -> uploading -> verifying -> removing -> done
+
+Downloads and uploads normally overlap. With a VPN switch they take turns.
 """
 
 import fcntl
@@ -57,11 +59,12 @@ class TorrentLock:
 
 class Pipeline:
     def __init__(self, daemon, items, *, destination=None, delete=False,
-                 parallel=1, poll=15.0, lock=TorrentLock,
+                 parallel=1, poll=15.0, switch=None, lock=TorrentLock,
                  clock=time.monotonic, sleep=time.sleep):
         """items: an iterator of Item. It may yield None for "nothing right now"
         and produce more later, which is how lines appended to a list are seen.
         destination None means stop after downloading.
+        switch is an already connected vpn.VpnSwitch, or None to leave the VPN be.
         """
         self.daemon = daemon
         self.source = iter(items) if isinstance(items, (list, tuple)) else items
@@ -69,6 +72,7 @@ class Pipeline:
         self.delete = delete
         self.parallel = parallel
         self.poll = poll
+        self.switch = switch
         self.lock = lock
         self.clock = clock
         self.sleep = sleep
@@ -98,7 +102,10 @@ class Pipeline:
 
     def _tick(self):
         """Do whatever can be done now. True if the source had nothing more."""
-        self._advance_upload()
+        if self.switch is None:
+            self._advance_upload()
+        elif not self._take_turns():
+            return False
         if self.clock() < self.resume_at:
             return False
         try:
@@ -114,6 +121,27 @@ class Pipeline:
                 item.missing = 0
             self.resume_at = self.clock() + self.poll
             return False
+
+    def _take_turns(self):
+        """Upload with the VPN down; otherwise have it up. True if it is up."""
+        if self.upload is not None or self._in("ready"):
+            if self.switch.connected:
+                self.switch.disconnect(self.destination)
+            self._advance_upload()
+            return False
+        if not self.switch.connected:
+            if self.clock() < self.resume_at:
+                return False
+            try:
+                self.switch.connect()
+            except UserError as error:  # perhaps a passing network problem
+                log(f"!! {error}; trying again")
+                self.resume_at = self.clock() + self.poll
+                return False
+            for item in self._in("downloading"):
+                item.missing = 0
+            self.next_poll = 0.0
+        return True
 
     def _in(self, *states):
         return [i for i in self.items if i.state in states]

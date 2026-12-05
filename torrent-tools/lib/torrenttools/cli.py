@@ -1,14 +1,15 @@
 """Command-line parsing and one small function per command."""
 
 import argparse
+import contextlib
 import signal
 import sys
-import time
 from pathlib import Path
 
 from . import UserError, config, jobs, rclone, transmission
 from .pipeline import Item, Pipeline, list_items, log
 from .transmission import Transmission, TransmissionConnectError, TransmissionError
+from .vpn import VpnSwitch
 
 DAEMON_WAIT_SECONDS = 90
 NOT_ANSWERING = "Transmission isn't answering: is it running? (systemctl status transmission-daemon)"
@@ -16,19 +17,16 @@ NOT_ANSWERING = "Transmission isn't answering: is it running? (systemctl status 
 
 def preflight(daemon, destination):
     """Fail early if any part of a download-and-upload run can't work."""
-    deadline = time.monotonic() + DAEMON_WAIT_SECONDS  # it may just be starting
-    announced = False
-    while True:
-        try:
-            daemon.ping()
-            break
-        except TransmissionConnectError:
-            if time.monotonic() > deadline:
-                raise UserError(NOT_ANSWERING) from None
-            if not announced:
-                log(f"    waiting up to {DAEMON_WAIT_SECONDS} s for Transmission to answer")
-                announced = True
-            time.sleep(3)
+    announced = []
+
+    def announce():
+        if not announced:
+            log(f"    waiting up to {DAEMON_WAIT_SECONDS} s for Transmission to answer")
+            announced.append(True)
+
+    # it may just be starting
+    if not daemon.wait_until_answering(DAEMON_WAIT_SECONDS, while_waiting=announce):
+        raise UserError(NOT_ANSWERING)
     rclone.check_reachable(destination)
 
 
@@ -98,18 +96,26 @@ def _transfer(args, daemon, make_items, parallel=1, summary=False):
     """Shared by fetch and magnet-queue: download, upload, verify, delete."""
     settings = config.load()
     destination = config.destination_for(settings, args.to, args.folder)
-    preflight(daemon, destination)
+    switch = (VpnSwitch(settings.vpn, daemon, wait=DAEMON_WAIT_SECONDS)
+              if args.switch_vpn else None)
+    if switch is None:
+        preflight(daemon, destination)
+    else:
+        switch.check_free()
+        rclone.check_reachable(destination)  # Transmission may be off until we connect
 
     if args.background and not jobs.inside_job():
-        # the same command again, run detached
+        # the same command again, run detached; the job does any VPN switching
         job, log_path = jobs.start(args.script, args.raw)
         print(f"Started job {job}")
         print(f"  follow it: tail -f {log_path}")
         print(f"  stop it:   torrent-manager jobs stop {job}")
         return 0
 
-    items = Pipeline(daemon, make_items(), destination=destination, delete=True,
-                     parallel=parallel, poll=settings.poll_seconds).run()
+    with switch or contextlib.nullcontext():
+        items = Pipeline(daemon, make_items(), destination=destination, delete=True,
+                         parallel=parallel, poll=settings.poll_seconds,
+                         switch=switch).run()
     if summary:
         failures = sum(item.state == "failed" for item in items)
         if failures:
@@ -175,6 +181,8 @@ def build_parser():
     for sub in (fetch, queue):
         sub.add_argument("-b", "--background", action="store_true",
                          help="keep running after you disconnect")
+        sub.add_argument("--switch-vpn", action="store_true",
+                         help="VPN on to download, off to upload")
         _add_to(sub)
         sub.add_argument("folder", nargs="?", help="subfolder at the destination")
 

@@ -46,15 +46,8 @@ fi
 mkdir -p "$DIR/logs" "$DIR/run"
 
 echo "==> Shell"
-toolkit="$HOME/.torrent_toolkit.sh"
-new=$(sed "s|@INSTALL_DIR@|$DIR|g" "$DIR/shell.sh")
-if [ -f "$toolkit" ] && [ "$(cat "$toolkit")" != "$new" ]; then
-    backup="$toolkit.bak-$(date +%Y%m%d-%H%M%S)"
-    cp "$toolkit" "$backup"
-    echo "Saved the previous commands as $backup"
-fi
-printf '%s\n' "$new" > "$toolkit"
-line='[ -f ~/.torrent_toolkit.sh ] && . ~/.torrent_toolkit.sh'
+sed "s|@INSTALL_DIR@|$DIR|g" "$DIR/shell.sh" > "$HOME/.torrent_tools.sh"
+line='[ -f ~/.torrent_tools.sh ] && . ~/.torrent_tools.sh'
 grep -qxF "$line" "$HOME/.bashrc" 2>/dev/null || printf '\n%s\n' "$line" >> "$HOME/.bashrc"
 
 echo
