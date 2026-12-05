@@ -1,4 +1,4 @@
-"""Torrent commands for Transmission running behind a WireGuard VPN."""
+"""Torrent commands for Transmission."""
 
 
 class UserError(Exception):

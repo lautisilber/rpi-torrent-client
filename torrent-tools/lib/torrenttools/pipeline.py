@@ -109,7 +109,7 @@ class Pipeline:
                 self._check_downloads()
             return exhausted
         except TransmissionConnectError:
-            log("    waiting: Transmission isn't running (is the VPN on?)")
+            log("    waiting: Transmission isn't answering")
             for item in self._in("downloading"):
                 item.missing = 0
             self.resume_at = self.clock() + self.poll

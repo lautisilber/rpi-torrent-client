@@ -10,22 +10,24 @@ from . import UserError, config, jobs, rclone, transmission
 from .pipeline import Item, Pipeline, list_items, log
 from .transmission import Transmission, TransmissionConnectError, TransmissionError
 
-VPN_INTERFACE = Path("/sys/class/net/wg0")
 DAEMON_WAIT_SECONDS = 90
+NOT_ANSWERING = "Transmission isn't answering: is it running? (systemctl status transmission-daemon)"
 
 
 def preflight(daemon, destination):
     """Fail early if any part of a download-and-upload run can't work."""
-    if not VPN_INTERFACE.exists():
-        raise UserError("the VPN is off: run vpn-on first")
     deadline = time.monotonic() + DAEMON_WAIT_SECONDS  # it may just be starting
+    announced = False
     while True:
         try:
             daemon.ping()
             break
         except TransmissionConnectError:
             if time.monotonic() > deadline:
-                raise UserError("Transmission isn't answering: try torrent-on") from None
+                raise UserError(NOT_ANSWERING) from None
+            if not announced:
+                log(f"    waiting up to {DAEMON_WAIT_SECONDS} s for Transmission to answer")
+                announced = True
             time.sleep(3)
     rclone.check_reachable(destination)
 
@@ -197,7 +199,7 @@ def _run(function):
     except UserError as error:
         print(f"!! {error}", file=sys.stderr)
     except TransmissionConnectError:
-        print("!! Transmission isn't answering: is the VPN on? (vpn-on)", file=sys.stderr)
+        print(f"!! {NOT_ANSWERING}", file=sys.stderr)
     except TransmissionError as error:
         print(f"!! Transmission refused: {error}", file=sys.stderr)
     return 1

@@ -54,6 +54,13 @@ The VPN is off after a reboot until you run `vpn-on`.
 
 ### `torrent-manager`
 
+The commands only talk to Transmission: **they don't check for a VPN**. Keeping
+torrent traffic inside the VPN is done entirely at the system level (see
+[How torrenting is kept inside the VPN](#how-torrenting-is-kept-inside-the-vpn)).
+Without those protections, torrents use your normal connection. The commands
+expect Transmission's RPC on `localhost:9091` without a password, which the
+setup script configures.
+
 | Command | Does |
 |---|---|
 | `torrent-manager add <item>` | Add a torrent |
@@ -77,13 +84,14 @@ torrent-manager magnet-queue -j 2 -b list.txt Movies
 
 ### How `fetch` and `magnet-queue` behave
 
-- Before starting, they check that the VPN is on, Transmission answers and the
-  upload destination is reachable.
+- Before starting, they check that Transmission answers (waiting up to 90 s) and
+  that the upload destination is reachable.
 - A torrent and its files are deleted from the Pi **only after** the upload
   succeeds and a check of file names and sizes passes. This applies even if you
   had added the torrent yourself earlier.
 - If an upload fails, everything stays on the Pi. Run the same command again.
-- If the VPN is turned off during a download, they wait and carry on after
+- If Transmission stops during a download, they wait and carry on once it is
+  back. With the VPN guard installed, that is what happens on `vpn-off` and
   `vpn-on`.
 - `Ctrl-C` stops the command. Torrents stay in Transmission.
 - There is no time limit: a torrent with no peers waits indefinitely.
@@ -204,8 +212,7 @@ ssh -L 9091:localhost:9091 user@pi
 
 | Symptom | What to check |
 |---|---|
-| `the VPN is off` | Run `vpn-on` |
-| `Transmission isn't answering` | `vpn-on`, then `systemctl status transmission-daemon` |
+| `Transmission isn't answering` | `systemctl status transmission-daemon`. With the VPN guard installed, run `vpn-on` |
 | `can't reach <remote>:` | Renew the rclone login (see [iCloud](#icloud)) |
 | Downloads stay at 0 kB/s | `vpn-whats-my-ip` should respond with the VPN's address |
 | `another job is already handling this torrent` | `torrent-manager jobs` |
