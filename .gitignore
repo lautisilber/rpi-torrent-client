@@ -1,0 +1,15 @@
+# Created by install.sh or at run time
+torrent-tools/.venv/
+torrent-tools/config.ini
+torrent-tools/logs/
+torrent-tools/run/
+__pycache__/
+
+# macOS
+.DS_Store
+
+# WireGuard configs contain private keys
+*.conf
+
+# Torrent files
+*.torrent
