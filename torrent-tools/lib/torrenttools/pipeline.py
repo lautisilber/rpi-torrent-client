@@ -6,20 +6,24 @@ through these states:
 
     downloading -> ready -> uploading -> verifying -> removing -> done
 
+A torrent with several files that doesn't fit on the disk goes round that loop
+once per batch of files, passing through "next" to be added again.
+
 Downloads and uploads normally overlap. With a VPN switch they take turns.
 """
 
 import fcntl
 import sys
 import time
+from pathlib import Path
 
-from . import UserError, rclone, transmission
-from .config import RUN_DIR
+from . import UserError, batches, rclone, transmission
+from .config import RUN_DIR, join
 from .transmission import TransmissionConnectError, TransmissionError
 
 MISSES_BEFORE_REMOVED = 3  # the list can be incomplete just after a restart
 UPLOAD_STATES = ("uploading", "verifying")
-ACTIVE_STATES = ("downloading", "ready", *UPLOAD_STATES, "removing")
+ACTIVE_STATES = ("downloading", "ready", *UPLOAD_STATES, "removing", "next")
 
 
 def log(message):
@@ -38,6 +42,13 @@ class Item:
         self.missing = 0
         self.discard = False  # a repeat that only needs removing again
         self.lock = None
+        self.next_log = 0.0
+        # used only when a run uploads and deletes
+        self.planned = False  # we have decided what to download
+        self.retry_at = 0.0
+        self.plan = None      # file numbers to deliver, if done in batches
+        self.batch = None     # the files being handled now
+        self.uploaded = None  # file numbers already at the destination
 
 
 class TorrentLock:
@@ -60,11 +71,14 @@ class TorrentLock:
 class Pipeline:
     def __init__(self, daemon, items, *, destination=None, delete=False,
                  parallel=1, poll=15.0, switch=None, lock=TorrentLock,
+                 batch_size=1, keep_free=0, plans=None, free=batches.free_space,
                  clock=time.monotonic, sleep=time.sleep):
         """items: an iterator of Item. It may yield None for "nothing right now"
         and produce more later, which is how lines appended to a list are seen.
         destination None means stop after downloading.
         switch is an already connected vpn.VpnSwitch, or None to leave the VPN be.
+        batch_size is how many files at a time to take from a torrent that is
+        too big for the disk, leaving keep_free bytes unused.
         """
         self.daemon = daemon
         self.source = iter(items) if isinstance(items, (list, tuple)) else items
@@ -74,6 +88,12 @@ class Pipeline:
         self.poll = poll
         self.switch = switch
         self.lock = lock
+        # only a run that deletes afterwards can make room by doing batches
+        self.batching = destination is not None and delete
+        self.batch_size = batch_size
+        self.keep_free = keep_free
+        self.plans = plans or batches.PlanStore()
+        self.free = free
         self.clock = clock
         self.sleep = sleep
 
@@ -110,10 +130,14 @@ class Pipeline:
             return False
         try:
             self._remove()
+            self._add_again()
             exhausted = self._fill()
             if self._in("downloading") and self.clock() >= self.next_poll:
-                self.next_poll = self.clock() + self.poll
                 self._check_downloads()
+                # look often while a file list is awaited: it should be acted on
+                hurry = self.batching and any(
+                    not i.planned for i in self._in("downloading"))
+                self.next_poll = self.clock() + (min(1.0, self.poll) if hurry else self.poll)
             return exhausted
         except TransmissionConnectError:
             log("    waiting: Transmission isn't answering")
@@ -165,7 +189,7 @@ class Pipeline:
                 continue
             log(f"==> Adding: {item.source}")
             try:
-                item.hash = self.daemon.add(item.source)  # may raise "not running"
+                item.hash = self._add(item)  # may raise "not running"
             except TransmissionConnectError:
                 raise
             except (UserError, TransmissionError) as error:
@@ -178,6 +202,22 @@ class Pipeline:
             self.items.append(item)
             self._claim(item)
         return False
+
+    def _add(self, item):
+        return self.daemon.add(item.source, hold=self.batching)
+
+    def _add_again(self):
+        """Bring back a torrent that has more batches to go."""
+        for item in self._in("next"):
+            try:
+                item.hash = self._add(item)
+            except TransmissionConnectError:
+                raise  # stays "next" and is tried again
+            except (UserError, TransmissionError) as error:
+                self._fail(item, f"add failed: {error}")
+            else:
+                item.state = "downloading"
+                self.next_poll = 0.0
 
     def _claim(self, item):
         """Take responsibility for a newly added torrent."""
@@ -211,17 +251,98 @@ class Pipeline:
                 continue
             item.missing = 0
             item.name = torrent.name
-            log(f"    {transmission.progress_line(torrent)}")
+            undecided = self.batching and not item.planned
+            if undecided and torrent.metadata_percent_complete == 1:
+                if self.clock() >= item.retry_at:
+                    try:
+                        self._plan(item, torrent)
+                    except TransmissionConnectError:
+                        raise
+                    except (UserError, TransmissionError) as error:
+                        self._fail(item, f"could not choose its files: {error}")
+                continue
+            if self.clock() >= item.next_log:
+                item.next_log = self.clock() + self.poll
+                log(f"    {transmission.progress_line(torrent)}")
             if transmission.has_local_error(torrent):
                 self._fail(item, "local error, giving up")
-            elif transmission.is_complete(torrent):
+            elif not undecided and transmission.is_complete(torrent):
                 item.path = transmission.content_path(torrent)
                 if self.destination is None:
                     self._finish(item)
-                elif item.path.exists():
+                elif self._arrived(item, torrent):
                     item.state = "ready"
                 else:
-                    log(f"    waiting for {item.path} to appear")
+                    log(f"    waiting for the files in {item.path} to appear")
+
+    def _arrived(self, item, torrent):
+        if item.batch is None:
+            return item.path.exists()
+        # rclone passes over a listed file that isn't there, so look ourselves
+        paths = ((Path(torrent.download_dir) / f.name, f.size) for f in item.batch)
+        return all(p.is_file() and p.stat().st_size == size for p, size in paths)
+
+    def _plan(self, item, torrent):
+        """The file list is known: download all of it, or the next batch."""
+        files = self.daemon.files(item.hash)
+        folder = torrent.download_dir
+        claimed = [i.hash for i in self._in("downloading") if i is not item and i.planned]
+        spare = (self.free(folder) - self.keep_free
+                 - sum(t.left_until_done for t in self.daemon.lookup(claimed)))
+
+        if item.plan is None:
+            item.plan = self.plans.load(item.hash)
+        if item.plan is None:
+            wanted = [f for f in files if f.selected]
+            needed = sum(f.size for f in wanted)
+            if needed <= spare + batches.disk_used(folder, files):
+                self.daemon.release(item.hash)
+                item.planned = True
+                return
+            if len(files) == 1:
+                self._no_room(item, needed, spare)
+                return
+            item.plan = [f.id for f in wanted if f.size]
+            self.plans.save(item.hash, item.plan)
+            log(f"==> Too big for the disk ({transmission.format_size(needed)}, "
+                f"{transmission.format_size(max(spare, 0))} to spare): "
+                f"taking {self.batch_size} file(s) at a time")
+
+        if item.uploaded is None:
+            try:
+                there = rclone.list_sizes(join(self.destination, torrent.name))
+            except UserError as error:
+                log(f"!! {error}; trying again")
+                item.retry_at = self.clock() + self.poll
+                return
+            item.uploaded = {i for i in item.plan
+                             if there.get(batches.relative(files[i])) == files[i].size}
+            if item.uploaded:
+                log(f"    {len(item.uploaded)} file(s) are already at the destination")
+
+        remaining = sorted((files[i] for i in item.plan if i not in item.uploaded),
+                           key=batches.name_order)
+        if not remaining:
+            log(f"==> Every file is uploaded, deleting the torrent: {item.name}")
+            item.planned, item.state = True, "removing"
+            return
+        batch = batches.choose(remaining, self.batch_size, spare, folder)
+        if not batch:
+            self._no_room(item, remaining[0].size, spare)
+            return
+        self.daemon.select(item.hash, [f.id for f in batch], len(files))
+        self.daemon.release(item.hash)
+        item.batch, item.planned = batch, True
+        first = len(item.plan) - len(remaining) + 1
+        numbers = str(first) if len(batch) == 1 else f"{first}-{first + len(batch) - 1}"
+        log(f"==> File {numbers} of {len(item.plan)}: "
+            f"{', '.join(batches.relative(f) for f in batch)}")
+
+    def _no_room(self, item, needed, spare):
+        self.daemon.stop(item.hash)  # or it would carry on and fill the disk
+        self._fail(item, f"not enough disk space: {transmission.format_size(needed)} "
+                         f"needed, {transmission.format_size(max(spare, 0))} to spare. "
+                         "The torrent is paused.")
 
     def _advance_upload(self):
         if self.upload is None:
@@ -249,15 +370,23 @@ class Pipeline:
         elif item.state == "uploading":
             self._start_step(item, "verifying", rclone.start_verify)
         elif self.delete:
-            log(f"==> Upload verified, deleting the torrent and its files: {item.name}")
+            if item.batch is None:
+                log(f"==> Upload verified, deleting the torrent and its files: {item.name}")
+            else:
+                item.uploaded.update(f.id for f in item.batch)
+                log("==> Upload verified, deleting these files from here")
             item.state = "removing"
         else:
             self._finish(item)
 
     def _start_step(self, item, state, start):
         try:
-            process = start(item.path, self.destination)
-        except UserError as error:
+            only = {}
+            if item.batch is not None:
+                only["files_from"] = self.plans.write_list(
+                    item.hash, [batches.relative(f) for f in item.batch])
+            process = start(item.path, self.destination, **only)
+        except (UserError, OSError) as error:
             self._fail(item, str(error))
             return
         item.state = state
@@ -272,10 +401,15 @@ class Pipeline:
             except TransmissionError as error:
                 self._fail(item, f"could not delete: {error}")
             else:
-                self._finish(item)
+                if item.plan is not None and set(item.plan) - item.uploaded:
+                    item.state, item.planned, item.batch = "next", False, None
+                else:
+                    self._finish(item)
 
     def _finish(self, item):
         item.state = "done"
+        if self.batching:
+            self.plans.forget(item.hash)
         self._unlock(item)
         if not item.discard:
             log(f"==> Done: {item.name}")

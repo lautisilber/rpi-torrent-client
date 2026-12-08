@@ -32,6 +32,7 @@ class VpnCommands:
 class Config:
     destination: str = ""
     poll_seconds: float = 15.0
+    keep_free_mb: float = 500.0
     vpn: VpnCommands = field(default_factory=VpnCommands)
 
 
@@ -42,6 +43,7 @@ def load(path=CONFIG_PATH):
         config = Config(
             destination=parser.get("upload", "destination", fallback="").strip(),
             poll_seconds=parser.getfloat("upload", "poll_seconds", fallback=15.0),
+            keep_free_mb=parser.getfloat("upload", "keep_free_mb", fallback=500.0),
             vpn=VpnCommands(**{
                 f.name: parser.get("vpn", f.name, fallback=f.default).strip()
                 for f in fields(VpnCommands)

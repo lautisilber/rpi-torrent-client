@@ -15,7 +15,12 @@ FIELDS = [
     "id", "hashString", "name", "downloadDir", "metadataPercentComplete",
     "sizeWhenDone", "leftUntilDone", "percentDone", "rateDownload", "rateUpload",
     "peersConnected", "status", "error", "errorString", "uploadRatio", "eta",
+    "downloadLimit", "downloadLimited",
 ]
+
+# A new magnet link is held to this speed until its file list is known, so that
+# little arrives before we have decided which files to download
+HOLD_KBPS = 50
 
 _HASH = re.compile(r"[0-9a-f]{40}")
 _URL_PREFIXES = ("magnet:", "http://", "https://")
@@ -90,15 +95,50 @@ class Transmission:
             while_waiting()
             time.sleep(min(3, seconds / 10))
 
-    def add(self, text):
-        """Add an item (or pick up one already there), start it, return its hash."""
+    def add(self, text, hold=False):
+        """Add an item (or pick up one already there), start it, return its hash.
+
+        With hold, nothing much is downloaded until release() is called.
+        """
         item = parse_item(text)
         try:
-            torrent_hash = self._call("add_torrent", item).hash_string
+            added = self._call("add_torrent", item, paused=True if hold else None)
         except (OSError, ValueError) as error:
             raise UserError(f"can't read {text}: {error}") from error
+        torrent_hash = added.hash_string
+        if hold:
+            if self.find(torrent_hash).metadata_percent_complete == 1:
+                return torrent_hash  # the file list is known: stay as we are
+            # a magnet link has to run to get its file list
+            self._call("change_torrent", torrent_hash,
+                       download_limit=HOLD_KBPS, download_limited=True)
         self._call("start_torrent", torrent_hash)  # it may be an old, paused one
         return torrent_hash
+
+    def release(self, torrent_hash):
+        """Let a held torrent download at full speed."""
+        torrent = self.find(torrent_hash)
+        if torrent.download_limited and torrent.download_limit == HOLD_KBPS:
+            self._call("change_torrent", torrent_hash, download_limited=False)
+        self._call("start_torrent", torrent_hash)
+
+    def stop(self, torrent_hash):
+        self._call("stop_torrent", torrent_hash)
+
+    def files(self, torrent_hash):
+        """The files in a torrent, in the order their numbers refer to."""
+        found = self._call("get_torrents", [torrent_hash], arguments=[
+            "id", "hashString", "files", "priorities", "wanted"])
+        if not found:
+            raise UserError(f"no torrent with hash {torrent_hash}")
+        return found[0].get_files()
+
+    def select(self, torrent_hash, wanted, total):
+        """Download only these file numbers out of total."""
+        unwanted = sorted(set(range(total)) - set(wanted))
+        # None, not []: Transmission reads an empty list as "every file"
+        self._call("change_torrent", torrent_hash,
+                   files_wanted=sorted(wanted) or None, files_unwanted=unwanted or None)
 
     def all(self):
         return self._call("get_torrents", arguments=FIELDS)

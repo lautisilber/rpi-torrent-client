@@ -6,7 +6,7 @@ import signal
 import sys
 from pathlib import Path
 
-from . import UserError, config, jobs, rclone, transmission
+from . import UserError, batches, config, jobs, rclone, transmission
 from .pipeline import Item, Pipeline, list_items, log
 from .transmission import Transmission, TransmissionConnectError, TransmissionError
 from .vpn import VpnSwitch
@@ -64,6 +64,7 @@ def cmd_delete(args, daemon):
     # by hash: numeric ids change when Transmission restarts
     for torrent in torrents:
         daemon.remove(torrent.hash_string)
+        batches.PlanStore().forget(torrent.hash_string)
         print(f"Deleted: {torrent.name}")
 
 
@@ -115,7 +116,8 @@ def _transfer(args, daemon, make_items, parallel=1, summary=False):
     with switch or contextlib.nullcontext():
         items = Pipeline(daemon, make_items(), destination=destination, delete=True,
                          parallel=parallel, poll=settings.poll_seconds,
-                         switch=switch).run()
+                         switch=switch, batch_size=args.batch_size,
+                         keep_free=settings.keep_free_mb * 1_000_000).run()
     if summary:
         failures = sum(item.state == "failed" for item in items)
         if failures:
@@ -183,6 +185,9 @@ def build_parser():
                          help="keep running after you disconnect")
         sub.add_argument("--switch-vpn", action="store_true",
                          help="VPN on to download, off to upload")
+        sub.add_argument("--batch-size", type=_positive, default=1, metavar="N",
+                         help="if a torrent doesn't fit on the disk, take N of "
+                              "its files at a time (default 1)")
         _add_to(sub)
         sub.add_argument("folder", nargs="?", help="subfolder at the destination")
 

@@ -72,8 +72,8 @@ setup script configures.
 | `torrent-manager info <id\|hash>` | Show details of one torrent |
 | `torrent-manager delete [-y] <id\|hash>...` | Delete torrents **and their files**. `-y` skips the question |
 | `torrent-manager wait <id\|hash>` | Wait for a download, then print its path |
-| `torrent-manager fetch [-b] [--switch-vpn] [--to DEST] <item> [folder]` | Download, upload, verify, delete |
-| `torrent-manager magnet-queue [-j N] [-b] [--switch-vpn] [--to DEST] <list> [folder]` | `fetch` every entry in a list file |
+| `torrent-manager fetch [-b] [--switch-vpn] [--batch-size N] [--to DEST] <item> [folder]` | Download, upload, verify, delete |
+| `torrent-manager magnet-queue [-j N] [-b] [--switch-vpn] [--batch-size N] [--to DEST] <list> [folder]` | `fetch` every entry in a list file |
 | `torrent-manager jobs` | List background jobs |
 | `torrent-manager jobs stop <job>` | Stop a background job |
 
@@ -99,6 +99,33 @@ torrent-manager magnet-queue -j 2 -b list.txt Movies
   `vpn-on`.
 - `Ctrl-C` stops the command. Torrents stay in Transmission.
 - There is no time limit: a torrent with no peers waits indefinitely.
+
+### Torrents bigger than the free space
+
+If a torrent with several files (a series, say) doesn't fit on the disk,
+`fetch` and `magnet-queue` take it a few files at a time: download, upload,
+verify, delete from the Pi, then the next ones. `--batch-size N` sets how many
+files go together (default 1). A torrent that fits is downloaded whole, and
+`--batch-size` then has no effect.
+
+```bash
+torrent-manager fetch -b --batch-size 3 'magnet:?xt=urn:btih:...' Series
+```
+
+- Files are taken in name order, so episode 2 comes before episode 10. Every
+  file counts, including subtitles and other small ones.
+- If `N` files don't fit together, fewer are taken. If a single file doesn't
+  fit, the torrent is paused with an error. A torrent of one file can't be split.
+- Running the same command again skips files already at the destination with
+  the same size.
+- Files you unticked in the web interface beforehand are left out.
+- Between batches the torrent is removed and added again, so it doesn't seed,
+  and a magnet link has to find its file list each time.
+- With `--switch-vpn`, the VPN is switched once per batch.
+- With `-j` above 1, torrents compete for space, and one can be paused for lack
+  of room that another would have freed. Run the command again afterwards.
+- `keep_free_mb` in `config.ini` sets how much space is left unused (default
+  500).
 
 ### Switching the VPN off for uploads
 
@@ -180,6 +207,7 @@ Settings are in `~/torrent-tools/config.ini`, created from
 [upload]
 destination = icloud-drive:
 poll_seconds = 15
+keep_free_mb = 500
 ```
 
 `destination` is any rclone destination: a remote (`icloud-drive:`), a folder
@@ -247,6 +275,7 @@ ssh -L 9091:localhost:9091 user@pi
 | Symptom | What to check |
 |---|---|
 | `Transmission isn't answering` | `systemctl status transmission-daemon`. With the VPN guard installed, run `vpn-on` |
+| `not enough disk space` | `torrent-manager status` for what is using it; delete what you don't need and run the command again |
 | `can't reach <remote>:` | Renew the rclone login (see [iCloud](#icloud)) |
 | Downloads stay at 0 kB/s | `vpn-whats-my-ip` should respond with the VPN's address |
 | `another job is already handling this torrent` | `torrent-manager jobs` |
@@ -322,6 +351,7 @@ transmission-daemon` makes it usable **without** the VPN protections.
 | `rclone.py` | Copying, verifying and reachability |
 | `pipeline.py` | The single add, wait, upload and delete engine |
 | `jobs.py` | Background jobs |
+| `batches.py` | Choosing files when a torrent doesn't fit on the disk |
 | `vpn.py` | Switching the VPN for `--switch-vpn` |
 
 `wait`, `fetch` and `magnet-queue` all run through `pipeline.py`; change the

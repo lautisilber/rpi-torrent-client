@@ -1,5 +1,6 @@
 """Uploading with rclone: copy, verify and reachability."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -32,16 +33,38 @@ def _start(args):
         raise UserError(f"can't run rclone: {error}") from error
 
 
-def start_copy(source, destination, stats=QUIET_STATS):
+def _only(files_from):
+    """Limit a folder to the files named in a list, one per line."""
+    return ["--files-from-raw", str(files_from)] if files_from else []
+
+
+def start_copy(source, destination, stats=QUIET_STATS, files_from=None):
     source = Path(source).resolve()  # absolute, so a ':' isn't read as a remote
-    return _start(["copy", str(source), target_for(source, destination), *stats])
+    return _start(["copy", str(source), target_for(source, destination),
+                   *_only(files_from), *stats])
 
 
-def start_verify(source, destination):
+def start_verify(source, destination, files_from=None):
     """Check that everything in the source is at the destination with its size."""
     source = Path(source).resolve()
     return _start(["check", str(source), target_for(source, destination),
-                   "--one-way", "--size-only"])
+                   *_only(files_from), "--one-way", "--size-only"])
+
+
+def list_sizes(folder):
+    """{path: size} for the files already in a destination folder."""
+    try:
+        result = subprocess.run(
+            ["rclone", "lsjson", "-R", "--files-only", folder],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
+        )
+        if result.returncode == 3:  # no such folder yet
+            return {}
+        if result.returncode == 0:
+            return {entry["Path"]: entry["Size"] for entry in json.loads(result.stdout)}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise UserError(f"can't list {folder}: {error}") from error
+    raise UserError(f"can't list {folder}: {result.stderr.strip()[-300:]}")
 
 
 def check_reachable(destination):
